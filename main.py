@@ -172,6 +172,37 @@ def scrape_goodfire_research() -> List[Dict[str, str]]:
     return unique_papers
 
 
+def scrape_metr_research() -> List[Dict[str, str]]:
+    """Scrape from METR's RSS feed (blog posts, notes, and evaluation reports)."""
+    rss_url = "https://metr.org/feed.xml"
+
+    papers = []
+
+    try:
+        feed = feedparser.parse(rss_url)
+
+        if feed.bozo:
+            print(f"Warning: RSS feed parsing issue: {feed.bozo_exception}")
+
+        for entry in feed.entries:
+            title = entry.get("title", "").strip()
+            url = entry.get("link", "")
+            date_str = entry.get("published") or entry.get("updated") or ""
+
+            if not title or not url:
+                continue
+
+            papers.append(
+                {"title": title, "url": url, "date": date_str, "source": "METR"}
+            )
+
+        return papers
+
+    except Exception as e:
+        print(f"Error fetching METR RSS feed: {e}")
+        return []
+
+
 def filter_new_papers(
     papers: List[Dict[str, str]], since_date: datetime
 ) -> List[Dict[str, str]]:
@@ -284,6 +315,15 @@ def main():
         all_papers.extend(goodfire_papers)
     except Exception as e:
         print(f"Error scraping Goodfire: {e}")
+
+    # Scrape METR from RSS feed
+    print("\nScraping METR RSS feed...")
+    try:
+        metr_papers = scrape_metr_research()
+        print(f"Found {len(metr_papers)} METR papers")
+        all_papers.extend(metr_papers)
+    except Exception as e:
+        print(f"Error scraping METR: {e}")
 
     print(f"\nTotal papers found: {len(all_papers)}")
 
