@@ -203,6 +203,42 @@ def scrape_metr_research() -> List[Dict[str, str]]:
         return []
 
 
+def scrape_openai_alignment_research() -> List[Dict[str, str]]:
+    """Scrape from OpenAI's Alignment Research Blog RSS feed."""
+    rss_url = "https://alignment.openai.com/rss.xml"
+
+    papers = []
+
+    try:
+        feed = feedparser.parse(rss_url)
+
+        if feed.bozo:
+            print(f"Warning: RSS feed parsing issue: {feed.bozo_exception}")
+
+        for entry in feed.entries:
+            title = entry.get("title", "").strip()
+            url = entry.get("link", "")
+            date_str = entry.get("published") or entry.get("updated") or ""
+
+            if not title or not url:
+                continue
+
+            papers.append(
+                {
+                    "title": title,
+                    "url": url,
+                    "date": date_str,
+                    "source": "OpenAI Alignment",
+                }
+            )
+
+        return papers
+
+    except Exception as e:
+        print(f"Error fetching OpenAI Alignment RSS feed: {e}")
+        return []
+
+
 def filter_new_papers(
     papers: List[Dict[str, str]], since_date: datetime
 ) -> List[Dict[str, str]]:
@@ -324,6 +360,15 @@ def main():
         all_papers.extend(metr_papers)
     except Exception as e:
         print(f"Error scraping METR: {e}")
+
+    # Scrape OpenAI Alignment blog from RSS feed
+    print("\nScraping OpenAI Alignment RSS feed...")
+    try:
+        alignment_papers = scrape_openai_alignment_research()
+        print(f"Found {len(alignment_papers)} OpenAI Alignment papers")
+        all_papers.extend(alignment_papers)
+    except Exception as e:
+        print(f"Error scraping OpenAI Alignment: {e}")
 
     print(f"\nTotal papers found: {len(all_papers)}")
 
