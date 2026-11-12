@@ -1,5 +1,5 @@
 import os
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List
 
@@ -121,41 +121,39 @@ def scrape_openai_research() -> List[Dict[str, str]]:
 
 def scrape_goodfire_research() -> List[Dict[str, str]]:
     """Scrape from Goodfire's research page."""
-    url = "https://www.goodfire.ai/research"
+    url = "https://www.goodfire.com/research"
     response = requests.get(url)
     response.raise_for_status()
 
     soup = BeautifulSoup(response.content, "html.parser")
     papers = []
 
-    for item in soup.find_all("div", class_="blog-c-item"):
-        link_elem = item.find("a", class_="link-block", href=True)
-        if not link_elem:
-            continue
-        href = link_elem.get("href", "")
+    for item in soup.select("a.index-item[href]"):
+        href = item["href"]
         if not href.startswith("/research/"):
             continue
 
-        title_elem = item.find("h2", class_="heading-style-h3")
+        title_elem = item.find("h2")
         if not title_elem:
             continue
         title = title_elem.get_text(strip=True)
 
-        # Find the date by checking each author/meta cell for a parseable date
+        # The meta line is "authors · date"; take the span that parses as a date
         date_str = ""
-        for d in item.find_all("div", class_="authors-c-item-list"):
-            text = d.get_text(strip=True)
+        meta = item.find("div", class_="index-meta")
+        for span in meta.find_all("span") if meta else []:
+            text = span.get_text(strip=True)
             try:
                 parser.parse(text)
                 date_str = text
                 break
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, OverflowError):
                 continue
 
         papers.append(
             {
                 "title": title,
-                "url": f"https://www.goodfire.ai{href}",
+                "url": f"https://www.goodfire.com{href}",
                 "date": date_str,
                 "source": "Goodfire",
             }
@@ -254,13 +252,14 @@ def filter_new_papers(
             # Parse the date string
             paper_date = parser.parse(paper["date"])
 
-            # Handle timezone-aware vs timezone-naive datetime comparison
-            # If paper_date has timezone info but since_date doesn't, remove timezone
-            if paper_date.tzinfo is not None and since_date.tzinfo is None:
-                paper_date = paper_date.replace(tzinfo=None)
+            # since_date is naive UTC (the CronJob runs in UTC), so convert
+            # rather than strip the offset
+            if paper_date.tzinfo is not None:
+                paper_date = paper_date.astimezone(timezone.utc).replace(tzinfo=None)
 
-            # Use > instead of >= to exclude papers from exactly the since_date
-            if paper_date > since_date:
+            # >= so date-only posts (parsed as midnight) published after the
+            # morning run still go out the next business day
+            if paper_date >= since_date:
                 new_papers.append(paper)
         except (ValueError, TypeError):
             # If date parsing fails, skip it
