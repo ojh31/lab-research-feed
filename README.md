@@ -22,9 +22,10 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-3. Create a `key.txt` file with your Mailgun API key:
+3. Create a `.env` file with your Mailgun API key (loaded automatically; a
+   `MAILGUN_API_KEY` already set in the environment takes precedence):
 ```bash
-echo "your-mailgun-api-key" > key.txt
+echo "MAILGUN_API_KEY=your-mailgun-api-key" > .env
 ```
 
 4. Update the Mailgun domain and recipient email in [main.py](main.py):

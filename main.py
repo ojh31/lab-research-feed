@@ -7,8 +7,10 @@ import feedparser
 import requests
 from bs4 import BeautifulSoup
 from dateutil import parser
+from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent
+load_dotenv(ROOT / ".env")
 
 
 def get_last_business_day():
@@ -304,8 +306,7 @@ def create_email_html(papers: List[Dict[str, str]]) -> str:
 def send_simple_message(subject: str, html: str):
     api_key = os.environ.get("MAILGUN_API_KEY")
     if not api_key:
-        with open(ROOT / "key.txt", "r") as file:
-            api_key = file.read().strip()
+        raise RuntimeError("MAILGUN_API_KEY is not set (in the environment or .env)")
     response = requests.post(
         "https://api.mailgun.net/v3/sandbox9e8f7a4f3d3d469c9c07ce895892fa11.mailgun.org/messages",  # noqa: E501
         auth=("api", api_key),
@@ -318,6 +319,7 @@ def send_simple_message(subject: str, html: str):
     )
     print(response.status_code)
     print(response.text)
+    response.raise_for_status()
 
 
 def main():
