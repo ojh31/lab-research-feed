@@ -11,6 +11,7 @@ spec:
         cronjob-name: lab-research-feed
     spec:
       backoffLimit: 2
+      activeDeadlineSeconds: 900  # a normal run takes ~20s; never linger into the next day
       podFailurePolicy:
         rules:
           - action: Ignore

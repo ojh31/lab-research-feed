@@ -1,7 +1,9 @@
+import json
 import os
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List
+from xml.etree import ElementTree
 
 import feedparser
 import requests
@@ -12,6 +14,23 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
 
+# Without a timeout a stalled connection blocks the run indefinitely
+REQUEST_TIMEOUT = 30
+
+
+def fetch(url: str) -> requests.Response:
+    response = requests.get(url, timeout=REQUEST_TIMEOUT)
+    response.raise_for_status()
+    return response
+
+
+def parse_naive_utc(date_str: str) -> datetime:
+    """Parse a date string to naive UTC, matching get_last_business_day."""
+    date = parser.parse(date_str)
+    if date.tzinfo is not None:
+        date = date.astimezone(timezone.utc).replace(tzinfo=None)
+    return date
+
 
 def get_last_business_day():
     today = datetime.now().date()
@@ -20,60 +39,51 @@ def get_last_business_day():
     return datetime.combine(last_business_day, time.min)
 
 
-def scrape_anthropic_research() -> List[Dict[str, str]]:
-    """Scrape from Anthropic's research page."""
-    url = "https://www.anthropic.com/research"
-    response = requests.get(url)
-    response.raise_for_status()
+def scrape_anthropic_research(since_date: datetime) -> List[Dict[str, str]]:
+    """Scrape Anthropic research posts modified since the given date.
 
-    soup = BeautifulSoup(response.content, "html.parser")
+    The /research listing leaves some posts out, so the sitemap is the index.
+    It only carries last-modified times, so the publication date and title
+    come from each recently modified post's own page metadata.
+    """
+    prefix = "https://www.anthropic.com/research/"
+    ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+    sitemap_xml = fetch("https://www.anthropic.com/sitemap.xml").content
+    sitemap = ElementTree.fromstring(sitemap_xml)
+
     papers = []
-
-    # Find all links that point to research publications (not team pages)
-    for link in soup.find_all("a", href=True):
-        href = link.get("href", "")
-
-        # Filter for research publications, excluding team pages
-        if "/research/" in href and "/research/team/" not in href:
-            # Try to find time element for date
-            date_elem = link.find("time")
-            date_str = date_elem.get_text(strip=True) if date_elem else ""
-
-            # Try to find title - look for span with 'title' in class name
-            title_elem = link.find("span", class_=lambda x: x and "title" in x.lower())
-
-            # Fallback to heading tags
-            if not title_elem:
-                title_elem = link.find(["h2", "h3", "h4", "h5", "h6"])
-
-            # Extract title text
-            if title_elem:
-                title = title_elem.get_text(strip=True)
-            else:
-                # Skip if we can't find a proper title element
+    for entry in sitemap.findall("sm:url", ns):
+        url = (entry.findtext("sm:loc", "", ns) or "").strip()
+        lastmod = (entry.findtext("sm:lastmod", "", ns) or "").strip()
+        if not url.startswith(prefix) or url.startswith(f"{prefix}team/"):
+            continue
+        try:
+            if parse_naive_utc(lastmod) < since_date:
                 continue
+        except (ValueError, TypeError, OverflowError):
+            continue
 
-            # Skip if we don't have essential info
-            if not title or not href:
-                continue
+        try:
+            page = BeautifulSoup(fetch(url).content, "html.parser")
+        except requests.RequestException as e:
+            print(f"Error fetching {url}: {e}")
+            continue
 
-            # Make URL absolute if needed
-            if href.startswith("/"):
-                href = f"https://www.anthropic.com{href}"
+        published = page.find("meta", property="article:published_time")
+        title = page.find("meta", property="og:title")
+        if not published or not title:
+            continue
 
-            papers.append(
-                {"title": title, "url": href, "date": date_str, "source": "Anthropic"}
-            )
+        papers.append(
+            {
+                "title": title.get("content", "").strip(),
+                "url": url,
+                "date": published.get("content", ""),
+                "source": "Anthropic",
+            }
+        )
 
-    # Remove duplicates by URL
-    seen_urls = set()
-    unique_papers = []
-    for paper in papers:
-        if paper["url"] not in seen_urls:
-            seen_urls.add(paper["url"])
-            unique_papers.append(paper)
-
-    return unique_papers
+    return papers
 
 
 def scrape_openai_research() -> List[Dict[str, str]]:
@@ -85,7 +95,7 @@ def scrape_openai_research() -> List[Dict[str, str]]:
 
     try:
         # Parse the RSS feed
-        feed = feedparser.parse(rss_url)
+        feed = feedparser.parse(fetch(rss_url).content)
 
         # Check if feed was successfully parsed
         if feed.bozo:
@@ -123,53 +133,37 @@ def scrape_openai_research() -> List[Dict[str, str]]:
 
 def scrape_goodfire_research() -> List[Dict[str, str]]:
     """Scrape from Goodfire's research page."""
-    url = "https://www.goodfire.com/research"
-    response = requests.get(url)
-    response.raise_for_status()
+    base = "https://www.goodfire.com"
+    soup = BeautifulSoup(fetch(f"{base}/research").content, "html.parser")
 
-    soup = BeautifulSoup(response.content, "html.parser")
+    # The list is rendered client-side from a JSON blob embedded in the page
+    data = soup.find("script", id="gf-posts")
+    if not data or not data.string:
+        raise RuntimeError("Goodfire research page has no gf-posts data")
+
     papers = []
-
-    for item in soup.select("a.index-item[href]"):
-        href = item["href"]
-        if not href.startswith("/research/"):
+    seen_urls = set()
+    for post in json.loads(data.string):
+        title = (post.get("title") or "").strip()
+        href = post.get("href") or ""
+        if post.get("kind") != "research" or not title or not href:
             continue
 
-        title_elem = item.find("h2")
-        if not title_elem:
+        url = f"{base}{href}" if href.startswith("/") else href
+        if url in seen_urls:
             continue
-        title = title_elem.get_text(strip=True)
-
-        # The meta line is "authors · date"; take the span that parses as a date
-        date_str = ""
-        meta = item.find("div", class_="index-meta")
-        for span in meta.find_all("span") if meta else []:
-            text = span.get_text(strip=True)
-            try:
-                parser.parse(text)
-                date_str = text
-                break
-            except (ValueError, TypeError, OverflowError):
-                continue
+        seen_urls.add(url)
 
         papers.append(
             {
                 "title": title,
-                "url": f"https://www.goodfire.com{href}",
-                "date": date_str,
+                "url": url,
+                "date": post.get("date") or "",
                 "source": "Goodfire",
             }
         )
 
-    # Remove duplicates by URL
-    seen_urls = set()
-    unique_papers = []
-    for paper in papers:
-        if paper["url"] not in seen_urls:
-            seen_urls.add(paper["url"])
-            unique_papers.append(paper)
-
-    return unique_papers
+    return papers
 
 
 def scrape_metr_research() -> List[Dict[str, str]]:
@@ -179,7 +173,7 @@ def scrape_metr_research() -> List[Dict[str, str]]:
     papers = []
 
     try:
-        feed = feedparser.parse(rss_url)
+        feed = feedparser.parse(fetch(rss_url).content)
 
         if feed.bozo:
             print(f"Warning: RSS feed parsing issue: {feed.bozo_exception}")
@@ -210,7 +204,7 @@ def scrape_openai_alignment_research() -> List[Dict[str, str]]:
     papers = []
 
     try:
-        feed = feedparser.parse(rss_url)
+        feed = feedparser.parse(fetch(rss_url).content)
 
         if feed.bozo:
             print(f"Warning: RSS feed parsing issue: {feed.bozo_exception}")
@@ -251,19 +245,15 @@ def filter_new_papers(
             continue
 
         try:
-            # Parse the date string
-            paper_date = parser.parse(paper["date"])
-
             # since_date is naive UTC (the CronJob runs in UTC), so convert
             # rather than strip the offset
-            if paper_date.tzinfo is not None:
-                paper_date = paper_date.astimezone(timezone.utc).replace(tzinfo=None)
+            paper_date = parse_naive_utc(paper["date"])
 
             # >= so date-only posts (parsed as midnight) published after the
             # morning run still go out the next business day
             if paper_date >= since_date:
                 new_papers.append(paper)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             # If date parsing fails, skip it
             continue
 
@@ -316,6 +306,7 @@ def send_simple_message(subject: str, html: str):
             "subject": subject,
             "html": html,
         },
+        timeout=REQUEST_TIMEOUT,
     )
     print(response.status_code)
     print(response.text)
@@ -326,10 +317,12 @@ def main():
     """Main execution function."""
     all_papers = []
 
+    last_business_day = get_last_business_day()
+
     # Scrape Anthropic
     print("Scraping Anthropic research page...")
     try:
-        anthropic_papers = scrape_anthropic_research()
+        anthropic_papers = scrape_anthropic_research(last_business_day)
         print(f"Found {len(anthropic_papers)} Anthropic papers")
         all_papers.extend(anthropic_papers)
     except Exception as e:
@@ -373,7 +366,6 @@ def main():
 
     print(f"\nTotal papers found: {len(all_papers)}")
 
-    last_business_day = get_last_business_day()
     print(f"Checking for papers published after: {last_business_day.date()}")
 
     new_papers = filter_new_papers(all_papers, last_business_day)
