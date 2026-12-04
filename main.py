@@ -233,6 +233,42 @@ def scrape_openai_alignment_research() -> List[Dict[str, str]]:
         return []
 
 
+def scrape_transformer_circuits_research() -> List[Dict[str, str]]:
+    """Scrape from the Transformer Circuits Thread Atom feed."""
+    rss_url = "https://transformer-circuits.pub/feed.xml"
+
+    papers = []
+
+    try:
+        feed = feedparser.parse(fetch(rss_url).content)
+
+        if feed.bozo:
+            print(f"Warning: RSS feed parsing issue: {feed.bozo_exception}")
+
+        for entry in feed.entries:
+            title = entry.get("title", "").strip()
+            url = entry.get("link", "")
+            date_str = entry.get("published") or entry.get("updated") or ""
+
+            if not title or not url:
+                continue
+
+            papers.append(
+                {
+                    "title": title,
+                    "url": url,
+                    "date": date_str,
+                    "source": "Transformer Circuits",
+                }
+            )
+
+        return papers
+
+    except Exception as e:
+        print(f"Error fetching Transformer Circuits feed: {e}")
+        return []
+
+
 def filter_new_papers(
     papers: List[Dict[str, str]], since_date: datetime
 ) -> List[Dict[str, str]]:
@@ -363,6 +399,15 @@ def main():
         all_papers.extend(alignment_papers)
     except Exception as e:
         print(f"Error scraping OpenAI Alignment: {e}")
+
+    # Scrape Transformer Circuits Thread from Atom feed
+    print("\nScraping Transformer Circuits feed...")
+    try:
+        circuits_papers = scrape_transformer_circuits_research()
+        print(f"Found {len(circuits_papers)} Transformer Circuits papers")
+        all_papers.extend(circuits_papers)
+    except Exception as e:
+        print(f"Error scraping Transformer Circuits: {e}")
 
     print(f"\nTotal papers found: {len(all_papers)}")
 
