@@ -269,6 +269,42 @@ def scrape_transformer_circuits_research() -> List[Dict[str, str]]:
         return []
 
 
+def scrape_gdm_alignment_research() -> List[Dict[str, str]]:
+    """Scrape from the Google DeepMind AGI Safety & Alignment Substack RSS feed."""
+    rss_url = "https://gdmalignment.substack.com/feed"
+
+    papers = []
+
+    try:
+        feed = feedparser.parse(fetch(rss_url).content)
+
+        if feed.bozo:
+            print(f"Warning: RSS feed parsing issue: {feed.bozo_exception}")
+
+        for entry in feed.entries:
+            title = entry.get("title", "").strip()
+            url = entry.get("link", "")
+            date_str = entry.get("published") or entry.get("updated") or ""
+
+            if not title or not url:
+                continue
+
+            papers.append(
+                {
+                    "title": title,
+                    "url": url,
+                    "date": date_str,
+                    "source": "GDM Alignment",
+                }
+            )
+
+        return papers
+
+    except Exception as e:
+        print(f"Error fetching GDM Alignment RSS feed: {e}")
+        return []
+
+
 def filter_new_papers(
     papers: List[Dict[str, str]], since_date: datetime
 ) -> List[Dict[str, str]]:
@@ -408,6 +444,15 @@ def main():
         all_papers.extend(circuits_papers)
     except Exception as e:
         print(f"Error scraping Transformer Circuits: {e}")
+
+    # Scrape Google DeepMind AGI Safety & Alignment Substack from RSS feed
+    print("\nScraping GDM Alignment RSS feed...")
+    try:
+        gdm_papers = scrape_gdm_alignment_research()
+        print(f"Found {len(gdm_papers)} GDM Alignment papers")
+        all_papers.extend(gdm_papers)
+    except Exception as e:
+        print(f"Error scraping GDM Alignment: {e}")
 
     print(f"\nTotal papers found: {len(all_papers)}")
 
